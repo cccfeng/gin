@@ -1111,3 +1111,259 @@ func TestTreeFindCaseInsensitivePathWildcardParamAndStaticChild(t *testing.T) {
 		t.Errorf("Wrong result for '/prefix/something': %s", string(out))
 	}
 }
+
+// TestFindCaseInsensitivePathLeafNode tests the refactored logic in findCaseInsensitivePathRec
+// for leaf node handling. PR #7 refactored the code to check len(path) == 0 first before
+// processing wildcard children.
+func TestFindCaseInsensitivePathLeafNode(t *testing.T) {
+	tests := []struct {
+		name             string
+		routes           []string
+		path             string
+		fixTrailingSlash bool
+		wantFound        bool
+		wantPath         string
+	}{
+		{
+			name:              "exact match without trailing slash returns canonical path",
+			routes:            []string{"/users"},
+			path:              "/USERS",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/users",
+		},
+		{
+			name:              "exact match with trailing slash returns canonical path",
+			routes:            []string{"/users/"},
+			path:              "/USERS/",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/users/",
+		},
+		{
+			name:              "path without trailing slash fixes to canonical with trailing slash",
+			routes:            []string{"/users/"},
+			path:              "/USERS",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/users/",
+		},
+		{
+			name:              "path without trailing slash fixes when children have handler",
+			routes:            []string{"/api/", "/api/v1"},
+			path:              "/API",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/api/",
+		},
+		{
+			name:              "path without trailing slash fixes for catchAll route",
+			routes:            []string{"/static/*filepath"},
+			path:              "/STATIC",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/static/",
+		},
+		{
+			name:              "nested route exact match",
+			routes:            []string{"/api/v1/users"},
+			path:              "/API/V1/USERS",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/api/v1/users",
+		},
+		{
+			name:              "nested route without trailing slash",
+			routes:            []string{"/api/v1/users/"},
+			path:              "/API/V1/USERS",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/api/v1/users/",
+		},
+		{
+			name:              "no match returns nil",
+			routes:            []string{"/users"},
+			path:              "/ADMIN",
+			fixTrailingSlash:  true,
+			wantFound:         false,
+			wantPath:          "",
+		},
+		{
+			name:              "fixTrailingSlash false does not add slash",
+			routes:            []string{"/users/"},
+			path:              "/USERS",
+			fixTrailingSlash:  false,
+			wantFound:         false,
+			wantPath:          "",
+		},
+		{
+			name:              "mixed case exact match",
+			routes:            []string{"/HeLLo"},
+			path:              "/hELLo",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/HeLLo",
+		},
+		{
+			name:              "unicode exact match",
+			routes:            []string{"/日本語"},
+			path:              "/日本語",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/日本語",
+		},
+		{
+			name:              "unicode case insensitive",
+			routes:            []string{"/Π"},
+			path:              "/π",
+			fixTrailingSlash:  true,
+			wantFound:         true,
+			wantPath:          "/Π",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tree := &node{path: "/", nType: root}
+			for _, route := range tt.routes {
+				tree.addRoute(route, fakeHandler(route))
+			}
+
+			out, found := tree.findCaseInsensitivePath(tt.path, tt.fixTrailingSlash)
+			if found != tt.wantFound {
+				t.Errorf("findCaseInsensitivePath(%q, %v) found = %v; want %v",
+					tt.path, tt.fixTrailingSlash, found, tt.wantFound)
+			}
+			if found && string(out) != tt.wantPath {
+				t.Errorf("findCaseInsensitivePath(%q, %v) = %q; want %q",
+					tt.path, tt.fixTrailingSlash, string(out), tt.wantPath)
+			}
+		})
+	}
+}
+
+// TestFindCaseInsensitivePathRefactoredLogic tests the specific refactored logic
+// in findCaseInsensitivePathRec where len(path) == 0 is checked first.
+func TestFindCaseInsensitivePathRefactoredLogic(t *testing.T) {
+	tests := []struct {
+		name             string
+		registeredRoutes []string
+		testCases        []struct {
+			path             string
+			fixTrailingSlash bool
+			wantFound        bool
+			wantPath         string
+		}
+	}{
+		{
+			name: "leaf node with no trailing slash route",
+			registeredRoutes: []string{"/test"},
+			testCases: []struct {
+				path             string
+				fixTrailingSlash bool
+				wantFound        bool
+				wantPath         string
+			}{
+				{"/TEST", true, true, "/test"},
+				{"/test", true, true, "/test"},
+				{"/TEST", false, true, "/test"},
+				{"/test", false, true, "/test"},
+			},
+		},
+		{
+			name: "leaf node with trailing slash route",
+			registeredRoutes: []string{"/test/"},
+			testCases: []struct {
+				path             string
+				fixTrailingSlash bool
+				wantFound        bool
+				wantPath         string
+			}{
+				{"/TEST/", true, true, "/test/"},
+				{"/test/", true, true, "/test/"},
+				{"/TEST", true, true, "/test/"},
+				{"/TEST/", false, true, "/test/"},
+				{"/TEST", false, false, ""},
+			},
+		},
+		{
+			name: "parent node with slash child",
+			registeredRoutes: []string{"/api/", "/api/v1"},
+			testCases: []struct {
+				path             string
+				fixTrailingSlash bool
+				wantFound        bool
+				wantPath         string
+			}{
+				{"/API", true, true, "/api/"},
+				{"/api", true, true, "/api/"},
+				{"/API/V1", true, true, "/api/v1"},
+				{"/API/V1", false, true, "/api/v1"},
+			},
+		},
+		{
+			name: "wildcard child route",
+			registeredRoutes: []string{"/static/*filepath"},
+			testCases: []struct {
+				path             string
+				fixTrailingSlash bool
+				wantFound        bool
+				wantPath         string
+			}{
+				{"/STATIC", true, true, "/static/"},
+				{"/STATIC/", true, true, "/static/"},
+				{"/STATIC/FILE.TXT", true, true, "/static/FILE.TXT"},
+			},
+		},
+		{
+			name: "param child route",
+			registeredRoutes: []string{"/users/:id"},
+			testCases: []struct {
+				path             string
+				fixTrailingSlash bool
+				wantFound        bool
+				wantPath         string
+			}{
+				{"/USERS/123", true, true, "/users/123"},
+				{"/users/ABC", true, true, "/users/ABC"},
+			},
+		},
+		{
+			name: "mixed static and param children",
+			registeredRoutes: []string{"/users", "/users/:id", "/users/admin"},
+			testCases: []struct {
+				path             string
+				fixTrailingSlash bool
+				wantFound        bool
+				wantPath         string
+			}{
+				{"/USERS", true, true, "/users"},
+				{"/USERS/123", true, true, "/users/123"},
+				{"/USERS/ADMIN", true, true, "/users/admin"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tree := &node{path: "/", nType: root}
+			for _, route := range tt.registeredRoutes {
+				tree.addRoute(route, fakeHandler(route))
+			}
+
+			for _, tc := range tt.testCases {
+				t.Run(fmt.Sprintf("path=%s,fixSlash=%v", tc.path, tc.fixTrailingSlash), func(t *testing.T) {
+					out, found := tree.findCaseInsensitivePath(tc.path, tc.fixTrailingSlash)
+					if found != tc.wantFound {
+						t.Errorf("findCaseInsensitivePath(%q, %v) found = %v; want %v",
+							tc.path, tc.fixTrailingSlash, found, tc.wantFound)
+					}
+					if found && string(out) != tc.wantPath {
+						t.Errorf("findCaseInsensitivePath(%q, %v) = %q; want %q",
+							tc.path, tc.fixTrailingSlash, string(out), tc.wantPath)
+					}
+				})
+			}
+		})
+	}
+}
